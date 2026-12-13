@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Jordan Hubbard
 """A client to SolidCraft's own MCP server (`solidcraft-cli mcp`), so one SolidSlicer server can
 both re-expose SolidCraft's modelling tools and call its export commands itself."""
 

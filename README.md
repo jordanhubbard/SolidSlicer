@@ -1,5 +1,7 @@
 # SolidSlicer
 
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 Let an AI agent **design a printable part, look at it, refine it with you, and hand it to your slicer**.
 
 SolidSlicer is an [MCP](https://modelcontextprotocol.io) server on top of [SolidCraft](https://github.com/tangency-labs/solidcraft), the open-source parametric CAD with a built-in MCP server. It re-exposes SolidCraft's modelling tools unchanged and adds a printability check and the hand-off to a slicer.
@@ -79,4 +81,10 @@ uv run pytest -m integration             # end to end against a headless SolidCr
 
 Version 0.1.0 (tag `v0.1.0`) also sliced with the PrusaSlicer CLI and uploaded to PrusaLink, OctoPrint and Moonraker. That was removed in 0.2.0 so the slicer stays the user's choice.
 
-SolidCraft is MIT/Apache-2.0; SolidSlicer is MIT. Inspect generated parts before printing.
+Inspect generated parts before printing.
+
+## License
+
+SolidSlicer is released under the [MIT License](LICENSE). That covers everything in this repository: the source code, tests, the agent skill in `skills/`, and the documentation. Each source file carries an `SPDX-License-Identifier: MIT` header.
+
+SolidSlicer runs [SolidCraft](https://github.com/tangency-labs/solidcraft) and your slicer as separate programs and includes none of their code. SolidCraft is MIT OR Apache-2.0 (its name and artwork are licensed separately), and each slicer keeps its own licence (for example PrusaSlicer, Bambu Studio and OrcaSlicer are AGPL-3.0).

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Jordan Hubbard
 """Locating SolidCraft and reading the user's SolidSlicer configuration."""
 
 from __future__ import annotations

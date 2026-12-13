@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Jordan Hubbard
 """End to end through a real MCP client and a headless SolidCraft (`pytest -m integration`).
 
 Never opens a slicer or touches an open SolidCraft window.

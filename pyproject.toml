@@ -1,9 +1,10 @@
 [project]
 name = "solidslicer"
-version = "0.1.0"
+version = "0.2.0"
 description = "MCP server: an AI agent designs printable parts in SolidCraft and hands them to your slicer."
 readme = "README.md"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = ["mcp>=2.3,<3"]
 

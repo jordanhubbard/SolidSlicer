@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Jordan Hubbard
 """Multi-colour 3MF: turn SolidCraft's colours into filament assignments slicers understand.
 
 SolidCraft writes colours the standard way (3MF base materials on objects and triangles). Slicers

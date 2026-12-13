@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Jordan Hubbard
 """The SolidSlicer MCP server.
 
 Separation of concerns: SolidSlicer designs and checks the part, then hands a model file to the

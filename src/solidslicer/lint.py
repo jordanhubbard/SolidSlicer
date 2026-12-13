@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Jordan Hubbard
 """Printability checks on a design, before any slicer sees it.
 
 Slicers differ in what they tolerate; some crash on bad input (PrusaSlicer 2.9 segfaults on

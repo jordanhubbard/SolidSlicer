@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Jordan Hubbard
 from solidslicer.config import load_settings
 from solidslicer.lint import lint
 

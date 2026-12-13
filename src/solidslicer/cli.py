@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Jordan Hubbard
 """`solidslicer` command line: run the MCP server, or check the install."""
 
 from __future__ import annotations
