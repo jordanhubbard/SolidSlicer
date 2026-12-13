@@ -1,15 +1,14 @@
 """The SolidSlicer MCP server.
 
-One server for the agent: it re-exposes SolidCraft's modelling tools (find_commands, call_command,
-batch, measure, inspect_design, screenshot, ...) unchanged, and adds slicing and printing tools on
-top, so "model -> preview -> slice -> print" is a single conversation.
+Separation of concerns: SolidSlicer designs and checks the part, then hands a model file to the
+user's slicer. Profiles, slicing, supports and printing stay in the slicer, so any slicer works.
 """
 
 from __future__ import annotations
 
-import asyncio
-import base64
 import json
+import os
+import subprocess
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -18,67 +17,65 @@ import mcp_types as types
 from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
 
-from . import __version__, hosts
-from .config import Settings, config_path, load_settings, physical_printers
-from .presets import KINDS, PresetLibrary
-from .slicer import SliceError, choose_presets, model_info, slice_model
+from . import __version__
+from .config import Settings, config_path, load_settings
+from .lint import lint
 from .upstream import SolidCraft, SolidCraftError
-from .viewer import open_in_prusaslicer
+
+FORMATS = ("3mf", "stl", "obj")
 
 INSTRUCTIONS = """\
-SolidSlicer: design printable parts in SolidCraft, preview, slice with PrusaSlicer, print.
+SolidSlicer: design printable parts in SolidCraft, then hand them to the user's slicer.
 
-Workflow:
-1. Model with SolidCraft's tools (find_commands / call_command / batch). Millimetres.
-2. Look: call `screenshot`, and `measure` for size/volume. Critique for printability (overhangs >45 degrees,
-   walls thinner than ~1.2 mm, flat face to lay on the bed, fit tolerances) and propose changes to the user.
-3. `slice` exports the current design and slices it with the user's PrusaSlicer presets; it returns time,
-   filament, bed-fit and the slicer's own preview image. Iterate steps 1-3 until the user is happy.
-4. `make_and_print` does save + export + slice + upload in one step. It only queues the file on the printer;
-   pass start_print=true ONLY after the user has seen the preview and explicitly asked to start the print.
-Prusa Connect printers cannot be uploaded to from outside PrusaSlicer: use `open_in_prusaslicer` instead.
+1. Model with SolidCraft's tools (find_commands / call_command / batch). Millimetres. Prefer ONE solid body:
+   join parts with solid.combine; delete or join construction/tool bodies.
+2. Look with `screenshot` and `measure`. Critique printability yourself (flat base on Z=0, overhangs
+   steeper than 45 degrees need support, walls >= ~1.2 mm) and propose improvements to the user.
+3. `check_printability` before handing off: it refuses overlapping or open bodies, which slicers mishandle.
+4. `send_to_slicer` saves the design and opens the model in the user's slicer, where they choose
+   printer, material and supports, slice and print. `export_model` just writes a 3MF/STL/OBJ.
+SolidSlicer does not slice or print: never claim print times or support settings; the slicer decides those.
 """
-
-_PRESETS = {
-    "printer_preset": {"type": "string", "description": "PrusaSlicer printer preset (default: the one selected in PrusaSlicer)"},
-    "print_preset": {"type": "string", "description": "print settings preset"},
-    "filament_preset": {"type": "string", "description": "filament preset"},
-    "bodies": {"type": "array", "items": {"type": "string"}, "description": "bodies to print (default: every body; leave out construction/tool bodies)"},
-    "overrides": {"type": "object", "description": "PrusaSlicer options to override, e.g. {\"layer_height\": 0.15, \"fill_density\": \"25%\", \"support_material\": true, \"support_material_auto\": true}"},
-}
 
 
 def _schema(props: dict, required: list[str] | None = None) -> dict:
     return {"type": "object", "properties": props, "required": required or [], "additionalProperties": False}
 
 
+_BODIES = {"type": "array", "items": {"type": "string"}, "description": "bodies to include (default: every body)"}
+_NAME = {"type": "string", "description": "file name stem, e.g. 'turtle'"}
+_FORMAT = {"type": "string", "enum": list(FORMATS), "description": "model format (default from config, normally 3mf)"}
+
 OWN_TOOLS = [
-    types.Tool(name="solidslicer_status", description="Which tools were found, the selected presets, configured printers and the working folder.",
+    types.Tool(name="solidslicer_status", description="SolidCraft connection, working folder, the configured slicer and the slicers SolidCraft found.",
                input_schema=_schema({})),
-    types.Tool(name="list_presets", description="List PrusaSlicer printer/print/filament presets, optionally filtered by a substring.",
-               input_schema=_schema({"kind": {"type": "string", "enum": list(KINDS)}, "query": {"type": "string"}}, ["kind"])),
-    types.Tool(name="export_for_print", description="Save the current SolidCraft design (.sc) and export a 3MF of it into the working folder.",
-               input_schema=_schema({"name": {"type": "string", "description": "file name stem"},
-                                     "bodies": {"type": "array", "items": {"type": "string"}, "description": "bodies to export (default all)"}}, ["name"])),
-    types.Tool(name="slice", description="Slice the current design (exported first) or a given model file with PrusaSlicer. Returns print time, filament use, "
-               "whether it fits the bed, whether support material was generated, warnings and PrusaSlicer's preview image. "
-               "Refuses overlapping bodies. Never prints.",
-               input_schema=_schema({"name": {"type": "string", "description": "file name stem for the current design"},
-                                     "model_path": {"type": "string", "description": "slice this existing 3MF/STL/OBJ/STEP instead of the current design"},
-                                     **_PRESETS}, [])),
-    types.Tool(name="open_in_prusaslicer", description="Open a model or project in PrusaSlicer, or G-code in its viewer (replacing the previous SolidSlicer viewer), so the user can inspect it and send it to Prusa Connect.",
-               input_schema=_schema({"path": {"type": "string"},
-                                     "replace": {"type": "boolean", "default": True,
-                                                 "description": "false keeps earlier SolidSlicer G-code viewers open, to compare side by side"}}, ["path"])),
-    types.Tool(name="upload_to_printer", description="Upload sliced G-code to a PrusaLink/OctoPrint/Moonraker printer. Queues the file; starts it only with start_print=true.",
-               input_schema=_schema({"gcode_path": {"type": "string"}, "printer": {"type": "string"},
-                                     "start_print": {"type": "boolean", "default": False}}, ["gcode_path"])),
-    types.Tool(name="make_and_print", description="One step: save design, export 3MF, slice, upload to the printer. Queues only; "
-               "start_print=true begins a physical print and needs the user's explicit go-ahead after they saw the preview.",
-               input_schema=_schema({"name": {"type": "string"}, "printer": {"type": "string"},
-                                     "start_print": {"type": "boolean", "default": False}, **_PRESETS}, ["name"])),
+    types.Tool(name="list_slicers", description="Slicers SolidCraft found on this machine (ids usable as `slicer`).",
+               input_schema=_schema({})),
+    types.Tool(name="check_printability", description="Check the design before export: overlapping bodies, open (non-watertight) bodies, "
+               "size, and the build volume if configured. Returns ok, errors and warnings.",
+               input_schema=_schema({"bodies": _BODIES})),
+    types.Tool(name="export_model", description="Check, save the design (.sc) and export a 3MF/STL/OBJ into the working folder. "
+               "Refuses designs that fail check_printability unless force=true.",
+               input_schema=_schema({"name": _NAME, "format": _FORMAT, "bodies": _BODIES,
+                                     "force": {"type": "boolean", "default": False}}, ["name"])),
+    types.Tool(name="send_to_slicer", description="Check, save and export the design, then open it in the user's slicer "
+               "(the configured one, or the app the OS associates with the file type). The user slices and prints there.",
+               input_schema=_schema({"name": _NAME, "format": _FORMAT, "bodies": _BODIES,
+                                     "slicer": {"type": "string", "description": "override: 'system' or a slicer id/name from list_slicers"},
+                                     "design_path": {"type": "string", "description": "open this saved .sc design in a new tab first and send it"}},
+                                    ["name"])),
 ]
 OWN_NAMES = {t.name for t in OWN_TOOLS}
+
+
+def open_with_system(path: Path) -> None:
+    """Open a file with the OS's default application for its type."""
+    if sys.platform == "darwin":
+        subprocess.Popen(["open", str(path)])
+    elif sys.platform == "win32":
+        os.startfile(str(path))  # type: ignore[attr-defined]
+    else:
+        subprocess.Popen(["xdg-open", str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 class App:
@@ -86,124 +83,101 @@ class App:
         self.settings = settings or load_settings()
         self.sc = SolidCraft(self.settings)
 
-    # -- helpers -----------------------------------------------------------------------------
-    def _lib(self) -> PresetLibrary:
-        return PresetLibrary(self.settings.datadir)
-
-    def _presets(self, a: dict) -> dict[str, str]:
-        return choose_presets(self.settings, self._lib(), {k: a.get(f"{k}_preset") for k in KINDS})
+    @staticmethod
+    def _text(obj) -> types.TextContent:
+        return types.TextContent(type="text", text=json.dumps(obj, indent=2))
 
     def _dir(self, name: str) -> Path:
         stem = "".join(c if c.isalnum() or c in "-_." else "_" for c in name).strip("._") or "design"
         return self.settings.workdir / stem
 
-    @staticmethod
-    def _text(obj) -> types.TextContent:
-        return types.TextContent(type="text", text=json.dumps(obj, indent=2))
+    async def _measure(self) -> dict:
+        res = await self.sc.call("measure", {})
+        if res.is_error:
+            raise SolidCraftError("measure: " + "".join(getattr(c, "text", "") for c in res.content)[:300])
+        return json.loads(next(c.text for c in res.content if c.type == "text"))
 
-    @staticmethod
-    def _image(path: Path | None) -> list:
-        if not path or not path.exists():
-            return []
-        return [types.ImageContent(type="image", data=base64.b64encode(path.read_bytes()).decode(), mime_type="image/png")]
+    async def _check(self, bodies: list[str] | None) -> dict:
+        m = await self._measure()
+        if bodies:
+            missing = set(bodies) - {b["name"] for b in m.get("bodies", [])}
+            if missing:
+                raise ValueError(f"no such bodies: {sorted(missing)}")
+            m = {**m, "bodies": [b for b in m["bodies"] if b["name"] in bodies]}
+        names = [b["name"] for b in m.get("bodies", [])]
+        inter = None
+        if len(names) > 1:
+            try:
+                inter = await self.sc.command("inspect.interference", {"bodies": names})
+            except SolidCraftError:
+                inter = None
+        return lint(m, inter, self.settings.build_volume)
+
+    async def _export(self, a: dict) -> dict:
+        fmt = (a.get("format") or self.settings.format).lower()
+        if fmt not in FORMATS:
+            raise ValueError(f"format must be one of {FORMATS}")
+        report = await self._check(a.get("bodies"))
+        if not report["ok"] and not a.get("force"):
+            return {"exported": False, "check": report}
+        d = self._dir(a["name"])
+        d.mkdir(parents=True, exist_ok=True)
+        stem = d.name
+        design, model = d / f"{stem}.sc", d / f"{stem}.{fmt}"
+        await self.sc.command("file.save_as", {"path": str(design), "overwrite": True})
+        params: dict = {"path": str(model), "bodies": report["bodies"]}
+        if fmt == "3mf":
+            await self.sc.command("file.export_3mf", params)
+        else:
+            await self.sc.command("file.export", {**params, "format": fmt, "overwrite": True})
+        return {"exported": True, "design": str(design), "model": str(model), "check": report}
 
     # -- tools -------------------------------------------------------------------------------
     async def status(self, a: dict) -> list:
-        s = self.settings
-        lib = self._lib() if (s.datadir / "vendor").exists() else None
-        selected = lib.selected() if lib else {}
-        phys = physical_printers(s.datadir)
-        notes = [f"physical printer {n!r} is bound to preset {p['preset']!r} but PrusaSlicer has {selected['printer']!r} selected; "
-                 "slicing uses the selected preset unless you pass printer_preset"
-                 for n, p in phys.items() if p["preset"] and selected.get("printer") and p["preset"] != selected["printer"]]
-        return [self._text({"solidslicer": __version__, "prusaslicer": s.prusaslicer, "solidcraft_cli": s.solidcraft_cli,
-                            "solidcraft_connected": self.sc.session is not None, "workdir": str(s.workdir),
-                            "selected_presets": selected, "config_defaults": s.default_presets,
-                            "direct_upload_hosts": list(s.printers), "prusaslicer_physical_printers": phys,
-                            "notes": notes, "config_file": str(config_path())})]
+        found = await self._slicers()
+        return [self._text({"solidslicer": __version__, "solidcraft_cli": self.settings.solidcraft_cli,
+                            "solidcraft_connected": self.sc.session is not None, "workdir": str(self.settings.workdir),
+                            "slicer": self.settings.slicer or "system (the OS default app for the file type)",
+                            "format": self.settings.format, "build_volume": self.settings.build_volume,
+                            "slicers_found": found, "config_file": str(config_path())})]
 
-    async def list_presets(self, a: dict) -> list:
-        names = self._lib().names(a["kind"], a.get("query", ""))
-        return [self._text({"kind": a["kind"], "count": len(names), "presets": names[:200]})]
-
-    async def export_for_print(self, a: dict) -> list:
-        return [self._text(await self.sc.export_for_print(self._dir(a["name"]), self._dir(a["name"]).name, a.get("bodies")))]
-
-    async def _slice(self, a: dict) -> tuple[dict, Path | None]:
-        out: dict = {}
-        if a.get("model_path"):
-            model = Path(a["model_path"]).expanduser()
-        else:
-            d = self._dir(a.get("name") or "design")
-            await self._check_overlaps(a.get("bodies"))
-            out.update(await self.sc.export_for_print(d, d.name, a.get("bodies")))
-            model = Path(out["model"])
-        out_dir = self._dir(a.get("name") or model.stem)
-        presets = self._presets(a)
-        res = await asyncio.to_thread(slice_model, self.settings, model, out_dir, presets, a.get("overrides"))
-        info = await asyncio.to_thread(model_info, self.settings, model)
-        out.update(res.to_dict())
-        if not a.get("model_path") and not a.get("bodies"):
-            try:
-                m = json.loads((await self.sc.call("measure", {})).content[0].text)
-                names = [b["name"] for b in m.get("bodies", [])]
-                if len(names) > 1:
-                    out["warnings"].append(f"{len(names)} bodies were printed as separate objects: {names}; "
-                                           "pass `bodies` to print only some")
-            except (ValueError, KeyError, IndexError, AttributeError):
-                pass
-        out["model_info"] = {k: info[k] for k in ("size_x", "size_y", "size_z", "volume", "manifold") if k in info}
-        return out, res.thumbnail
-
-    async def _check_overlaps(self, bodies: list[str] | None) -> None:
-        """Refuse overlapping bodies: they print as colliding objects (and crash PrusaSlicer 2.9)."""
-        if bodies is not None and len(bodies) < 2:
-            return
-        params = {"bodies": bodies} if bodies else {}
+    async def _slicers(self) -> list:
         try:
-            res = await self.sc.command("inspect.interference", params)
+            return (await self.sc.command("file.slicers", {})).get("slicers", [])
         except SolidCraftError:
-            return  # older SolidCraft: PrusaSlicer's own conflict check still applies
-        pairs = [f"{i['a']} x {i['b']} ({i.get('volume_mm3', 0):.0f} mm3)" for i in res.get("interferences", [])]
-        if pairs:
-            raise ValueError("bodies overlap: " + ", ".join(pairs) + ". Join them into one body (solid.combine "
-                             "operation join) or pass `bodies` to print only some; overlapping objects cannot be sliced")
+            return []
 
-    async def slice(self, a: dict) -> list:
-        out, png = await self._slice(a)
-        return [self._text(out), *self._image(png)]
+    async def list_slicers(self, a: dict) -> list:
+        return [self._text({"slicers": await self._slicers()})]
 
-    async def open_in_prusaslicer(self, a: dict) -> list:
-        path = Path(a["path"]).expanduser()
-        if not path.exists():
-            raise ValueError(f"no such file: {path}")
-        return [self._text(open_in_prusaslicer(self.settings.prusaslicer, path, self.settings.workdir,
-                                               replace=a.get("replace", True)))]
+    async def check_printability(self, a: dict) -> list:
+        return [self._text(await self._check(a.get("bodies")))]
 
-    async def upload_to_printer(self, a: dict) -> list:
-        gcode = Path(a["gcode_path"]).expanduser()
-        if not gcode.exists():
-            raise ValueError(f"no such file: {gcode}")
-        host = self.settings.host(a.get("printer"))
-        res = await asyncio.to_thread(hosts.upload, host, gcode, bool(a.get("start_print")))
-        return [self._text(res)]
+    async def export_model(self, a: dict) -> list:
+        return [self._text(await self._export(a))]
 
-    async def make_and_print(self, a: dict) -> list:
-        out, png = await self._slice(a)
-        if out["stats"].get("fits_bed") is False:
-            return [self._text({**out, "uploaded": False, "reason": "the model does not fit the print bed"}), *self._image(png)]
-        try:
-            host = self.settings.host(a.get("printer"))
-        except ValueError as e:
-            return [self._text({**out, "uploaded": False, "handoff": str(e)}), *self._image(png)]
-        res = await asyncio.to_thread(hosts.upload, host, Path(out["gcode"]), bool(a.get("start_print")))
-        return [self._text({**out, "uploaded": True, "upload": res}), *self._image(png)]
+    async def send_to_slicer(self, a: dict) -> list:
+        if a.get("design_path"):
+            await self.sc.command("doc.open", {"path": str(Path(a["design_path"]).expanduser()), "new_tab": True})
+        out = await self._export(a)
+        if not out["exported"]:
+            return [self._text({**out, "sent": False, "reason": "the design failed check_printability"})]
+        slicer = a.get("slicer") or self.settings.slicer
+        model = Path(out["model"])
+        if not slicer or slicer.lower() == "system":
+            open_with_system(model)
+            out.update(sent=True, slicer="system default app for ." + model.suffix.lstrip("."))
+        else:
+            # SolidCraft knows how to start each slicer (and custom ones the user added in its preferences).
+            res = await self.sc.command("file.send_to_slicer", {"slicer": slicer, "bodies": out["check"]["bodies"]})
+            out.update(sent=True, slicer=slicer, slicer_reply=res)
+        return [self._text(out)]
 
 
 def build_server(app: App) -> Server:
-    handlers = {"solidslicer_status": app.status, "list_presets": app.list_presets, "export_for_print": app.export_for_print,
-                "slice": app.slice, "open_in_prusaslicer": app.open_in_prusaslicer,
-                "upload_to_printer": app.upload_to_printer, "make_and_print": app.make_and_print}
+    handlers = {"solidslicer_status": app.status, "list_slicers": app.list_slicers,
+                "check_printability": app.check_printability, "export_model": app.export_model,
+                "send_to_slicer": app.send_to_slicer}
 
     async def list_tools(ctx, params):
         upstream = [t for t in app.sc.tools if t.name not in OWN_NAMES and t.name != "pending"]
@@ -215,7 +189,7 @@ def build_server(app: App) -> Server:
             if name in handlers:
                 return types.CallToolResult(content=await handlers[name](args))
             return await app.sc.call(name, args)  # SolidCraft's own tools, passed through
-        except (SliceError, hosts.HostError, SolidCraftError, ValueError, KeyError) as e:
+        except (SolidCraftError, ValueError, KeyError, OSError) as e:
             return types.CallToolResult(content=[types.TextContent(type="text", text=f"{type(e).__name__}: {e}")], is_error=True)
 
     @asynccontextmanager

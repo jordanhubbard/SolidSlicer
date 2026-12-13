@@ -1,3 +1,3 @@
-"""SolidSlicer: SolidCraft modelling + PrusaSlicer slicing + printing, driven by an AI agent."""
+"""SolidSlicer: design printable parts with an AI agent in SolidCraft and hand them to your slicer."""
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

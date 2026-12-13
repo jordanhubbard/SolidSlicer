@@ -59,14 +59,3 @@ class SolidCraft:
             return json.loads(text)
         except ValueError:
             return {"text": text}
-
-    async def export_for_print(self, out_dir: Path, name: str, bodies: list[str] | None = None) -> dict:
-        """Save the design (.sc) and export a 3MF of it for the slicer."""
-        out_dir.mkdir(parents=True, exist_ok=True)
-        sc, model = out_dir / f"{name}.sc", out_dir / f"{name}.3mf"
-        await self.command("file.save_as", {"path": str(sc), "overwrite": True})
-        params: dict = {"path": str(model)}
-        if bodies:
-            params["bodies"] = bodies
-        await self.command("file.export_3mf", params)
-        return {"design": str(sc), "model": str(model)}

@@ -1,11 +1,11 @@
 [project]
 name = "solidslicer"
 version = "0.1.0"
-description = "MCP bridge that lets an AI agent model in SolidCraft, preview, slice with PrusaSlicer and print."
+description = "MCP server: an AI agent designs printable parts in SolidCraft and hands them to your slicer."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.11"
-dependencies = ["mcp>=2.3,<3", "httpx>=0.27"]
+dependencies = ["mcp>=2.3,<3"]
 
 [project.scripts]
 solidslicer = "solidslicer.cli:main"
@@ -25,7 +25,7 @@ packages = ["src/solidslicer"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["integration: needs PrusaSlicer and SolidCraft installed"]
+markers = ["integration: needs SolidCraft installed"]
 addopts = "-m 'not integration'"
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
