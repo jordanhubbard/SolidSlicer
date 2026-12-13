@@ -40,11 +40,11 @@ def close_stale_viewers(workdir: Path) -> list[int]:
     return closed
 
 
-def open_in_prusaslicer(prusaslicer: str | None, path: Path, workdir: Path) -> dict:
+def open_in_prusaslicer(prusaslicer: str | None, path: Path, workdir: Path, replace: bool = True) -> dict:
     if not prusaslicer:
         raise ValueError("PrusaSlicer not found")
     if path.suffix.lower() in (".gcode", ".bgcode", ".gco", ".g"):
-        closed = close_stale_viewers(workdir)
+        closed = close_stale_viewers(workdir) if replace else []
         subprocess.Popen([prusaslicer, "--gcodeviewer", str(path)], start_new_session=True,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return {"opened": str(path), "in": "G-code viewer", "closed_previous_viewers": closed}

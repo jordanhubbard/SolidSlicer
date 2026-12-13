@@ -43,6 +43,16 @@ async def test_model_preview_slice(tmp_path):
         assert abs(out["model_info"]["size_x"] - 30) < 0.01
         assert any(c.type == "image" for c in res.content)  # PrusaSlicer's preview thumbnail
 
+        assert out["stats"]["support"]["present"] is False
+
+        # Overlapping bodies are refused before PrusaSlicer sees them (2.9 crashes on them).
+        await s.call_tool("call_command", {"id": "solid.box", "params": {"length": 10, "width": 10, "height": 10,
+                                                                        "corner": [10, 5, 0], "body_name": "Extra"}})
+        bad = await s.call_tool("slice", {"name": "it-overlap"})
+        assert bad.is_error and "bodies overlap" in bad.content[0].text
+        only = _text(await s.call_tool("slice", {"name": "it-only", "bodies": ["Body1"]}))
+        assert only["stats"]["fits_bed"] is True
+
         # No print host is configured in the test: the one-step tool must slice and say why it did not queue.
-        made = _text(await s.call_tool("make_and_print", {"name": "it-box", "printer": "nonexistent"}))
+        made = _text(await s.call_tool("make_and_print", {"name": "it-box", "printer": "nonexistent", "bodies": ["Body1"]}))
         assert made["uploaded"] is False and "handoff" in made

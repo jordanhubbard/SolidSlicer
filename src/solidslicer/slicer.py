@@ -93,16 +93,37 @@ def slice_model(settings: Settings, model: Path, out_dir: Path, presets: dict[st
     proc = _run(settings, ["--load", str(cfg), "--ignore-nonexistent-config", *center, "--export-gcode",
                            str(model), "--output", str(gcode)])
     if proc.returncode != 0 or not gcode.exists():
-        lines = (proc.stderr + "\n" + proc.stdout).strip().splitlines()
-        errors = [l.split("]")[-1].strip() for l in lines if "[error]" in l or l.lower().startswith("error")]
-        raise SliceError("PrusaSlicer failed: " + " | ".join(errors or lines[-6:]))
+        raise SliceError(failure_message(proc.returncode, proc.stdout, proc.stderr))
     warnings = [l.strip() for l in (proc.stdout + proc.stderr).splitlines()
                 if re.search(r"warning|error|outside|too (high|large)|collision", l, re.I)]
     stats = parse_gcode(gcode, bed)
     png = _extract_thumbnail(gcode, out_dir / f"{model.stem}.preview.png") if thumbnail else None
     if stats.get("fits_bed") is False:
         warnings.append("the sliced model extends outside the print bed")
+    warnings += support_warnings(text, stats)
     return SliceResult(gcode, cfg, png, presets, stats, warnings)
+
+
+def failure_message(returncode: int, stdout: str, stderr: str) -> str:
+    lines = (stderr + "\n" + stdout).strip().splitlines()
+    errors = [l.split("]")[-1].strip() for l in lines if "[error]" in l or l.lower().startswith("error")]
+    if returncode < 0:
+        msg = f"PrusaSlicer crashed (signal {-returncode})"
+        if any("conflict" in e for e in errors):
+            msg += ("; PrusaSlicer 2.9 crashes when printed objects overlap (" + "; ".join(errors) +
+                    "): join the overlapping bodies or pass `bodies`")
+        return msg
+    return "PrusaSlicer failed: " + " | ".join(errors or lines[-6:])
+
+
+def support_warnings(cfg_text: str, stats: dict) -> list[str]:
+    cfg = dict(l.split(" = ", 1) for l in cfg_text.splitlines() if " = " in l)
+    if stats.get("support", {}).get("present"):
+        return []
+    if cfg.get("support_material") == "1" and cfg.get("support_material_auto") == "0":
+        return ["support_material is on but support_material_auto is off, so PrusaSlicer only supports painted "
+                "enforcers and generated NO support; set support_material_auto=true if overhangs need it"]
+    return []
 
 
 def _bed(cfg_text: str) -> list[tuple[float, float]]:
@@ -125,10 +146,22 @@ def parse_gcode(path: Path, bed: list[tuple[float, float]] | None = None) -> dic
     ys: list[float] = []
     zmax = 0.0
     layers = 0
+    feature = ""
+    relative_e = True
+    e_last = 0.0
+    support_mm = 0.0
     with path.open(errors="replace") as f:
         for line in f:
+            if line.startswith("M83"):
+                relative_e = True
+            elif line.startswith("M82"):
+                relative_e = False
+            elif line.startswith("G92") and " E" in line:
+                e_last = float(re.search(r" E(-?[0-9.]+)", line).group(1))
             if line.startswith(";"):
-                if line.startswith(";LAYER_CHANGE"):
+                if line.startswith(";TYPE:"):
+                    feature = line[6:].strip()
+                elif line.startswith(";LAYER_CHANGE"):
                     layers += 1
                 elif m := re.match(r"; estimated printing time \(normal mode\) = (.+)", line):
                     stats["print_time"] = m.group(1).strip()
@@ -142,6 +175,13 @@ def parse_gcode(path: Path, bed: list[tuple[float, float]] | None = None) -> dic
                     stats["filament_cost"] = float(m.group(1))
                 continue
             if line.startswith(("G1 ", "G0 ")):
+                if feature.startswith("Support material") and (m := re.search(r" E(-?[0-9.]+)", line)):
+                    e = float(m.group(1))
+                    support_mm += max(e if relative_e else e - e_last, 0.0)
+                    if not relative_e:
+                        e_last = e
+                elif not relative_e and (m := re.search(r" E(-?[0-9.]+)", line)):
+                    e_last = float(m.group(1))
                 for tok in line.split(";")[0].split()[1:]:
                     if tok[0] == "X":
                         x = float(tok[1:])
@@ -155,6 +195,7 @@ def parse_gcode(path: Path, bed: list[tuple[float, float]] | None = None) -> dic
                     ys.append(y)
                     zmax = max(zmax, z)
     stats["layers"] = layers
+    stats["support"] = {"present": support_mm > 0, "filament_mm": round(support_mm, 1)}
     if xs:
         stats["extent_mm"] = {"x": [min(xs), max(xs)], "y": [min(ys), max(ys)], "z_max": zmax}
         if bed:

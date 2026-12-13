@@ -80,3 +80,29 @@ def test_only_our_gcode_viewers_are_stale(tmp_path):
           f"  103 /Apps/PrusaSlicer\n"
           f"  104 /Apps/PrusaSlicer --gcodeviewer {work}-old/x.gcode\n")
     assert stale_viewers(ps, work) == [101]
+
+
+def test_support_accounting_and_auto_off_warning(tmp_path):
+    from solidslicer.slicer import support_warnings
+    g = tmp_path / "s.gcode"
+    g.write_text("M83\n;LAYER_CHANGE\n;TYPE:External perimeter\nG1 X1 Y1 E2.0\n;TYPE:Support material\nG1 X2 Y2 E0.5\n"
+                 "G1 X3 Y3 E0.25\n;TYPE:Support material interface\nG1 X4 Y4 E0.25\n;TYPE:Perimeter\nG1 X5 Y5 E1\n")
+    st = parse_gcode(g)
+    assert st["support"] == {"present": True, "filament_mm": 1.0}
+    none = {"support": {"present": False, "filament_mm": 0.0}}
+    assert "generated NO support" in support_warnings("support_material = 1\nsupport_material_auto = 0\n", none)[0]
+    assert support_warnings("support_material = 1\nsupport_material_auto = 1\n", none) == []
+    assert support_warnings("support_material = 1\nsupport_material_auto = 0\n", st) == []
+
+
+def test_absolute_extrusion_support(tmp_path):
+    g = tmp_path / "a.gcode"
+    g.write_text("M82\nG92 E0\n;LAYER_CHANGE\n;TYPE:Perimeter\nG1 X1 Y1 E2\n;TYPE:Support material\nG1 X2 Y2 E3.5\n;TYPE:Perimeter\nG1 X3 Y3 E4\n")
+    assert parse_gcode(g)["support"]["filament_mm"] == 1.5
+
+
+def test_crash_message_explains_overlap():
+    from solidslicer.slicer import failure_message
+    msg = failure_message(-11, "", "[2026] [0x1] [error]   gcode path conflicts found between Rim and Belly\n")
+    assert "crashed (signal 11)" in msg and "Rim and Belly" in msg and "join the overlapping bodies" in msg
+    assert failure_message(1, "", "boom").startswith("PrusaSlicer failed")

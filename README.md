@@ -33,7 +33,10 @@ command = "uvx"
 args = ["--from", "git+https://github.com/jordanhubbard/SolidSlicer", "solidslicer", "mcp"]
 startup_timeout_sec = 60   # the first uvx run fetches and builds the package
 tool_timeout_sec = 600     # slicing a large part can take minutes
+default_tools_approval_mode = "approve"   # needed for `codex exec`: otherwise every modelling call is rejected
 ```
+
+Register SolidSlicer *instead of* SolidCraft's own MCP server, not beside it: it already re-exposes SolidCraft's tools, and with both an agent can model in one session and slice another (empty) one.
 
 Any MCP client works the same way (command `uvx`, args `["--from", "git+https://github.com/jordanhubbard/SolidSlicer", "solidslicer", "mcp"]`).
 
@@ -51,6 +54,8 @@ If the SolidCraft desktop app is open with **Preferences → Assistant → Agent
 | `list_presets`, `export_for_print`, `solidslicer_status` | Presets, raw export, diagnostics |
 
 Presets default to whatever is selected in your PrusaSlicer GUI. SolidSlicer resolves PrusaSlicer's vendor-bundle inheritance itself, because the CLI cannot select a preset by name. Pass `bodies` to print only some bodies (construction leftovers otherwise print as extra objects), and `printer_preset`, `print_preset`, `filament_preset` or `overrides` (e.g. `{"layer_height": 0.15, "support_material": true}`) to change them. The model is centred on the bed, and the result is rejected if it does not fit.
+
+Before slicing, SolidSlicer checks the design itself: overlapping bodies are refused (they print as colliding objects, and PrusaSlicer 2.9's CLI crashes on them; 3.0 reports a warning instead). After slicing it reports whether support material was actually generated, and warns when supports are "on" but `support_material_auto` is off (PrusaSlicer then supports only painted enforcers, i.e. nothing).
 
 **Safety:** printing is physical. Nothing starts a print unless the agent passes `start_print=true`, and its instructions say to do that only after you have seen the preview and said go.
 

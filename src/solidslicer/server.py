@@ -44,7 +44,7 @@ _PRESETS = {
     "print_preset": {"type": "string", "description": "print settings preset"},
     "filament_preset": {"type": "string", "description": "filament preset"},
     "bodies": {"type": "array", "items": {"type": "string"}, "description": "bodies to print (default: every body; leave out construction/tool bodies)"},
-    "overrides": {"type": "object", "description": "PrusaSlicer options to override, e.g. {\"layer_height\": 0.15, \"fill_density\": \"25%\", \"support_material\": true}"},
+    "overrides": {"type": "object", "description": "PrusaSlicer options to override, e.g. {\"layer_height\": 0.15, \"fill_density\": \"25%\", \"support_material\": true, \"support_material_auto\": true}"},
 }
 
 
@@ -61,12 +61,15 @@ OWN_TOOLS = [
                input_schema=_schema({"name": {"type": "string", "description": "file name stem"},
                                      "bodies": {"type": "array", "items": {"type": "string"}, "description": "bodies to export (default all)"}}, ["name"])),
     types.Tool(name="slice", description="Slice the current design (exported first) or a given model file with PrusaSlicer. Returns print time, filament use, "
-               "whether it fits the bed, warnings and PrusaSlicer's preview image. Never prints.",
+               "whether it fits the bed, whether support material was generated, warnings and PrusaSlicer's preview image. "
+               "Refuses overlapping bodies. Never prints.",
                input_schema=_schema({"name": {"type": "string", "description": "file name stem for the current design"},
                                      "model_path": {"type": "string", "description": "slice this existing 3MF/STL/OBJ/STEP instead of the current design"},
                                      **_PRESETS}, [])),
     types.Tool(name="open_in_prusaslicer", description="Open a model or project in PrusaSlicer, or G-code in its viewer (replacing the previous SolidSlicer viewer), so the user can inspect it and send it to Prusa Connect.",
-               input_schema=_schema({"path": {"type": "string"}}, ["path"])),
+               input_schema=_schema({"path": {"type": "string"},
+                                     "replace": {"type": "boolean", "default": True,
+                                                 "description": "false keeps earlier SolidSlicer G-code viewers open, to compare side by side"}}, ["path"])),
     types.Tool(name="upload_to_printer", description="Upload sliced G-code to a PrusaLink/OctoPrint/Moonraker printer. Queues the file; starts it only with start_print=true.",
                input_schema=_schema({"gcode_path": {"type": "string"}, "printer": {"type": "string"},
                                      "start_print": {"type": "boolean", "default": False}}, ["gcode_path"])),
@@ -132,6 +135,7 @@ class App:
             model = Path(a["model_path"]).expanduser()
         else:
             d = self._dir(a.get("name") or "design")
+            await self._check_overlaps(a.get("bodies"))
             out.update(await self.sc.export_for_print(d, d.name, a.get("bodies")))
             model = Path(out["model"])
         out_dir = self._dir(a.get("name") or model.stem)
@@ -151,6 +155,20 @@ class App:
         out["model_info"] = {k: info[k] for k in ("size_x", "size_y", "size_z", "volume", "manifold") if k in info}
         return out, res.thumbnail
 
+    async def _check_overlaps(self, bodies: list[str] | None) -> None:
+        """Refuse overlapping bodies: they print as colliding objects (and crash PrusaSlicer 2.9)."""
+        if bodies is not None and len(bodies) < 2:
+            return
+        params = {"bodies": bodies} if bodies else {}
+        try:
+            res = await self.sc.command("inspect.interference", params)
+        except SolidCraftError:
+            return  # older SolidCraft: PrusaSlicer's own conflict check still applies
+        pairs = [f"{i['a']} x {i['b']} ({i.get('volume_mm3', 0):.0f} mm3)" for i in res.get("interferences", [])]
+        if pairs:
+            raise ValueError("bodies overlap: " + ", ".join(pairs) + ". Join them into one body (solid.combine "
+                             "operation join) or pass `bodies` to print only some; overlapping objects cannot be sliced")
+
     async def slice(self, a: dict) -> list:
         out, png = await self._slice(a)
         return [self._text(out), *self._image(png)]
@@ -159,7 +177,8 @@ class App:
         path = Path(a["path"]).expanduser()
         if not path.exists():
             raise ValueError(f"no such file: {path}")
-        return [self._text(open_in_prusaslicer(self.settings.prusaslicer, path, self.settings.workdir))]
+        return [self._text(open_in_prusaslicer(self.settings.prusaslicer, path, self.settings.workdir,
+                                               replace=a.get("replace", True)))]
 
     async def upload_to_printer(self, a: dict) -> list:
         gcode = Path(a["gcode_path"]).expanduser()
