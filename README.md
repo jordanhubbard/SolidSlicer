@@ -73,7 +73,7 @@ filament = "Prusament PLA @COREONE HF0.4"
 [printers.core]
 type = "prusalink"    # or octoprint, moonraker
 url = "http://192.168.1.50"
-api_key_env = "PRUSALINK_API_KEY"   # or api_key = "..."; username/password for digest auth
+api_key_file = "~/.config/solidslicer/prusalink.key"   # or api_key_env / api_key; username + password(_file) for digest auth
 storage = "usb"
 ```
 

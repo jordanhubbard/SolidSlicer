@@ -106,3 +106,10 @@ def test_crash_message_explains_overlap():
     msg = failure_message(-11, "", "[2026] [0x1] [error]   gcode path conflicts found between Rim and Belly\n")
     assert "crashed (signal 11)" in msg and "Rim and Belly" in msg and "join the overlapping bodies" in msg
     assert failure_message(1, "", "boom").startswith("PrusaSlicer failed")
+
+
+def test_secret_from_file(tmp_path):
+    key = tmp_path / "k"
+    key.write_text("abc123\n")
+    h = PrinterHost.from_table("p", {"type": "prusalink", "url": "http://x/", "api_key_file": str(key)})
+    assert h.api_key == "abc123" and h.url == "http://x"

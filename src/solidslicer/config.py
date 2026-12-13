@@ -60,6 +60,14 @@ def prusaslicer_datadir() -> Path:
     return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "PrusaSlicer"
 
 
+def _read_secret(path: str | None) -> str:
+    """A credential kept in its own file (e.g. chmod 600), so it never sits in the config or a chat."""
+    if not path:
+        return ""
+    p = Path(os.path.expanduser(path))
+    return p.read_text().strip() if p.exists() else ""
+
+
 @dataclass
 class PrinterHost:
     name: str
@@ -72,8 +80,8 @@ class PrinterHost:
 
     @classmethod
     def from_table(cls, name: str, t: dict) -> "PrinterHost":
-        key = t.get("api_key") or os.environ.get(t.get("api_key_env", ""), "")
-        pw = t.get("password") or os.environ.get(t.get("password_env", ""), "")
+        key = t.get("api_key") or os.environ.get(t.get("api_key_env", ""), "") or _read_secret(t.get("api_key_file"))
+        pw = t.get("password") or os.environ.get(t.get("password_env", ""), "") or _read_secret(t.get("password_file"))
         return cls(name, str(t["type"]).lower(), str(t["url"]).rstrip("/"), key,
                    t.get("username", ""), pw, t.get("storage", "usb"))
 
