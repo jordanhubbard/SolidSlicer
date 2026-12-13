@@ -25,6 +25,16 @@ uvx --from git+https://github.com/jordanhubbard/SolidSlicer solidslicer doctor  
 
 `--scope user` makes it available in every directory; the default (`local`) would tie it to whichever project you ran the command in.
 
+Codex: `codex mcp add solidslicer -- uvx --from git+https://github.com/jordanhubbard/SolidSlicer solidslicer mcp`, or in `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.solidslicer]
+command = "uvx"
+args = ["--from", "git+https://github.com/jordanhubbard/SolidSlicer", "solidslicer", "mcp"]
+startup_timeout_sec = 60   # the first uvx run fetches and builds the package
+tool_timeout_sec = 600     # slicing a large part can take minutes
+```
+
 Any MCP client works the same way (command `uvx`, args `["--from", "git+https://github.com/jordanhubbard/SolidSlicer", "solidslicer", "mcp"]`).
 
 If the SolidCraft desktop app is open with **Preferences → Assistant → Agents through MCP** enabled, the agent models inside that window and you watch it work. Otherwise a headless session is used. Force headless with `SOLIDSLICER_SOLIDCRAFT_MODE=headless`.
@@ -37,10 +47,10 @@ If the SolidCraft desktop app is open with **Preferences → Assistant → Agent
 | `slice` | Export the design and slice it. Returns time, filament, bed fit, warnings and PrusaSlicer's preview image. Never prints |
 | `make_and_print` | Save + export + slice + upload in one step. Queues only unless `start_print=true` |
 | `upload_to_printer` | Upload existing G-code to a printer |
-| `open_in_prusaslicer` | Open a model/project/G-code in the PrusaSlicer GUI |
+| `open_in_prusaslicer` | Open a model/project in PrusaSlicer, or G-code in its viewer (replacing the previous SolidSlicer viewer) |
 | `list_presets`, `export_for_print`, `solidslicer_status` | Presets, raw export, diagnostics |
 
-Presets default to whatever is selected in your PrusaSlicer GUI. SolidSlicer resolves PrusaSlicer's vendor-bundle inheritance itself, because the CLI cannot select a preset by name. Pass `printer_preset`, `print_preset`, `filament_preset` or `overrides` (e.g. `{"layer_height": 0.15, "support_material": true}`) to change them. The model is centred on the bed, and the result is rejected if it does not fit.
+Presets default to whatever is selected in your PrusaSlicer GUI. SolidSlicer resolves PrusaSlicer's vendor-bundle inheritance itself, because the CLI cannot select a preset by name. Pass `bodies` to print only some bodies (construction leftovers otherwise print as extra objects), and `printer_preset`, `print_preset`, `filament_preset` or `overrides` (e.g. `{"layer_height": 0.15, "support_material": true}`) to change them. The model is centred on the bed, and the result is rejected if it does not fit.
 
 **Safety:** printing is physical. Nothing starts a print unless the agent passes `start_print=true`, and its instructions say to do that only after you have seen the preview and said go.
 

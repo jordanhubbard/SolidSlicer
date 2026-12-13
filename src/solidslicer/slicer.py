@@ -93,8 +93,9 @@ def slice_model(settings: Settings, model: Path, out_dir: Path, presets: dict[st
     proc = _run(settings, ["--load", str(cfg), "--ignore-nonexistent-config", *center, "--export-gcode",
                            str(model), "--output", str(gcode)])
     if proc.returncode != 0 or not gcode.exists():
-        tail = (proc.stderr or proc.stdout).strip().splitlines()[-8:]
-        raise SliceError("PrusaSlicer failed: " + " | ".join(tail))
+        lines = (proc.stderr + "\n" + proc.stdout).strip().splitlines()
+        errors = [l.split("]")[-1].strip() for l in lines if "[error]" in l or l.lower().startswith("error")]
+        raise SliceError("PrusaSlicer failed: " + " | ".join(errors or lines[-6:]))
     warnings = [l.strip() for l in (proc.stdout + proc.stderr).splitlines()
                 if re.search(r"warning|error|outside|too (high|large)|collision", l, re.I)]
     stats = parse_gcode(gcode, bed)

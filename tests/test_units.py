@@ -70,3 +70,13 @@ def test_prusalink_upload_and_refusals(tmp_path):
     with pytest.raises(hosts.HostError, match="not a G-code"):
         hosts.upload(host, secret)
     srv.shutdown()
+
+
+def test_only_our_gcode_viewers_are_stale(tmp_path):
+    from solidslicer.viewer import stale_viewers
+    work = tmp_path / "SolidSlicer"
+    ps = (f"  101 /Apps/PrusaSlicer --gcodeviewer {work}/turtle/turtle.gcode\n"
+          f"  102 /Apps/PrusaSlicer --gcodeviewer /Users/me/Downloads/other.gcode\n"
+          f"  103 /Apps/PrusaSlicer\n"
+          f"  104 /Apps/PrusaSlicer --gcodeviewer {work}-old/x.gcode\n")
+    assert stale_viewers(ps, work) == [101]

@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
-import subprocess
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -24,6 +23,7 @@ from .config import Settings, config_path, load_settings, physical_printers
 from .presets import KINDS, PresetLibrary
 from .slicer import SliceError, choose_presets, model_info, slice_model
 from .upstream import SolidCraft, SolidCraftError
+from .viewer import open_in_prusaslicer
 
 INSTRUCTIONS = """\
 SolidSlicer: design printable parts in SolidCraft, preview, slice with PrusaSlicer, print.
@@ -43,6 +43,7 @@ _PRESETS = {
     "printer_preset": {"type": "string", "description": "PrusaSlicer printer preset (default: the one selected in PrusaSlicer)"},
     "print_preset": {"type": "string", "description": "print settings preset"},
     "filament_preset": {"type": "string", "description": "filament preset"},
+    "bodies": {"type": "array", "items": {"type": "string"}, "description": "bodies to print (default: every body; leave out construction/tool bodies)"},
     "overrides": {"type": "object", "description": "PrusaSlicer options to override, e.g. {\"layer_height\": 0.15, \"fill_density\": \"25%\", \"support_material\": true}"},
 }
 
@@ -64,7 +65,7 @@ OWN_TOOLS = [
                input_schema=_schema({"name": {"type": "string", "description": "file name stem for the current design"},
                                      "model_path": {"type": "string", "description": "slice this existing 3MF/STL/OBJ/STEP instead of the current design"},
                                      **_PRESETS}, [])),
-    types.Tool(name="open_in_prusaslicer", description="Open a model, project or G-code file in the PrusaSlicer GUI so the user can inspect it (and send it to Prusa Connect).",
+    types.Tool(name="open_in_prusaslicer", description="Open a model or project in PrusaSlicer, or G-code in its viewer (replacing the previous SolidSlicer viewer), so the user can inspect it and send it to Prusa Connect.",
                input_schema=_schema({"path": {"type": "string"}}, ["path"])),
     types.Tool(name="upload_to_printer", description="Upload sliced G-code to a PrusaLink/OctoPrint/Moonraker printer. Queues the file; starts it only with start_print=true.",
                input_schema=_schema({"gcode_path": {"type": "string"}, "printer": {"type": "string"},
@@ -131,13 +132,22 @@ class App:
             model = Path(a["model_path"]).expanduser()
         else:
             d = self._dir(a.get("name") or "design")
-            out.update(await self.sc.export_for_print(d, d.name))
+            out.update(await self.sc.export_for_print(d, d.name, a.get("bodies")))
             model = Path(out["model"])
         out_dir = self._dir(a.get("name") or model.stem)
         presets = self._presets(a)
         res = await asyncio.to_thread(slice_model, self.settings, model, out_dir, presets, a.get("overrides"))
         info = await asyncio.to_thread(model_info, self.settings, model)
         out.update(res.to_dict())
+        if not a.get("model_path") and not a.get("bodies"):
+            try:
+                m = json.loads((await self.sc.call("measure", {})).content[0].text)
+                names = [b["name"] for b in m.get("bodies", [])]
+                if len(names) > 1:
+                    out["warnings"].append(f"{len(names)} bodies were printed as separate objects: {names}; "
+                                           "pass `bodies` to print only some")
+            except (ValueError, KeyError, IndexError, AttributeError):
+                pass
         out["model_info"] = {k: info[k] for k in ("size_x", "size_y", "size_z", "volume", "manifold") if k in info}
         return out, res.thumbnail
 
@@ -149,15 +159,7 @@ class App:
         path = Path(a["path"]).expanduser()
         if not path.exists():
             raise ValueError(f"no such file: {path}")
-        if sys.platform == "darwin":
-            exe = self.settings.prusaslicer or ""
-            bundle = exe.split("/Contents/MacOS/")[0] if "/Contents/MacOS/" in exe else "PrusaSlicer"
-            subprocess.Popen(["open", "-a", bundle, str(path)])
-        elif self.settings.prusaslicer:
-            subprocess.Popen([self.settings.prusaslicer, str(path)])
-        else:
-            raise ValueError("PrusaSlicer not found")
-        return [self._text({"opened": str(path)})]
+        return [self._text(open_in_prusaslicer(self.settings.prusaslicer, path, self.settings.workdir))]
 
     async def upload_to_printer(self, a: dict) -> list:
         gcode = Path(a["gcode_path"]).expanduser()
