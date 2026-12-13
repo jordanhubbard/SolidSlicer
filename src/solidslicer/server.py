@@ -20,6 +20,7 @@ from mcp.server.stdio import stdio_server
 from . import __version__
 from .config import Settings, config_path, load_settings
 from .lint import lint
+from .multicolor import make_multicolor
 from .upstream import SolidCraft, SolidCraftError
 
 FORMATS = ("3mf", "stl", "obj")
@@ -32,7 +33,9 @@ SolidSlicer: design printable parts in SolidCraft, then hand them to the user's 
 2. Look with `screenshot` and `measure`. Critique printability yourself (flat base on Z=0, overhangs
    steeper than 45 degrees need support, walls >= ~1.2 mm) and propose improvements to the user.
 3. `check_printability` before handing off: it refuses overlapping or open bodies, which slicers mishandle.
-4. `send_to_slicer` saves the design and opens the model in the user's slicer, where they choose
+4. Colour: `appearance.assign` (bodies or faces) gives parts their colours; a 3MF export then assigns each
+   colour its own filament for multi-material printers, and the reply lists which filament is which colour.
+5. `send_to_slicer` saves the design and opens the model in the user's slicer, where they choose
    printer, material and supports, slice and print. `export_model` just writes a 3MF/STL/OBJ.
 SolidSlicer does not slice or print: never claim print times or support settings; the slicer decides those.
 """
@@ -45,6 +48,8 @@ def _schema(props: dict, required: list[str] | None = None) -> dict:
 _BODIES = {"type": "array", "items": {"type": "string"}, "description": "bodies to include (default: every body)"}
 _NAME = {"type": "string", "description": "file name stem, e.g. 'turtle'"}
 _FORMAT = {"type": "string", "enum": list(FORMATS), "description": "model format (default from config, normally 3mf)"}
+_MULTI = {"type": "boolean", "description": "3MF only: assign each colour (appearance.assign) its own filament so multi-material "
+          "printers (Bambu AMS, Prusa MMU, Orca) print it in colour. Default: on when the design has 2+ colours"}
 
 OWN_TOOLS = [
     types.Tool(name="solidslicer_status", description="SolidCraft connection, working folder, the configured slicer and the slicers SolidCraft found.",
@@ -56,11 +61,11 @@ OWN_TOOLS = [
                input_schema=_schema({"bodies": _BODIES})),
     types.Tool(name="export_model", description="Check, save the design (.sc) and export a 3MF/STL/OBJ into the working folder. "
                "Refuses designs that fail check_printability unless force=true.",
-               input_schema=_schema({"name": _NAME, "format": _FORMAT, "bodies": _BODIES,
+               input_schema=_schema({"name": _NAME, "format": _FORMAT, "bodies": _BODIES, "multicolor": _MULTI,
                                      "force": {"type": "boolean", "default": False}}, ["name"])),
     types.Tool(name="send_to_slicer", description="Check, save and export the design, then open it in the user's slicer "
                "(the configured one, or the app the OS associates with the file type). The user slices and prints there.",
-               input_schema=_schema({"name": _NAME, "format": _FORMAT, "bodies": _BODIES,
+               input_schema=_schema({"name": _NAME, "format": _FORMAT, "bodies": _BODIES, "multicolor": _MULTI,
                                      "slicer": {"type": "string", "description": "override: 'system' or a slicer id/name from list_slicers"},
                                      "design_path": {"type": "string", "description": "open this saved .sc design in a new tab first and send it"}},
                                     ["name"])),
@@ -76,6 +81,36 @@ def open_with_system(path: Path) -> None:
         os.startfile(str(path))  # type: ignore[attr-defined]
     else:
         subprocess.Popen(["xdg-open", str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def _colours(path: Path) -> int:
+    """Distinct colours used in a 3MF's base materials (0 when it has none)."""
+    import re
+    import zipfile
+    with zipfile.ZipFile(path) as z:
+        xml = z.read("3D/3dmodel.model").decode("utf-8", "replace")
+    return len({c[:7].upper() for c in re.findall(r'displaycolor="([^"]+)"', xml)})
+
+
+def _find_slicer(found: list[dict], want: str) -> dict | None:
+    w = want.lower()
+    return next((s for s in found if w in (str(s.get("id", "")).lower(), str(s.get("name", "")).lower())), None)
+
+
+def open_with_app(entry: dict, path: Path) -> bool:
+    """Open `path` in a slicer from SolidCraft's file.slicers list; False if it cannot be resolved."""
+    program = entry.get("program") or ""
+    if program == "open" and sys.platform == "darwin":
+        icon = entry.get("icon") or ""
+        app = icon.split(".app/")[0] + ".app" if ".app/" in icon else ""
+        if not app:
+            return False
+        subprocess.Popen(["open", "-a", app, str(path)])
+        return True
+    if program and Path(program).exists():
+        subprocess.Popen([program, str(path)], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return True
+    return False
 
 
 class App:
@@ -126,11 +161,22 @@ class App:
         design, model = d / f"{stem}.sc", d / f"{stem}.{fmt}"
         await self.sc.command("file.save_as", {"path": str(design), "overwrite": True})
         params: dict = {"path": str(model), "bodies": report["bodies"]}
+        out = {"exported": True, "design": str(design), "model": str(model), "check": report}
         if fmt == "3mf":
-            await self.sc.command("file.export_3mf", params)
+            raw = d / f"{stem}.colors.3mf"
+            await self.sc.command("file.export_3mf", {**params, "path": str(raw)})
+            if a.get("multicolor") is not False and _colours(raw) >= 2:
+                out["multicolor"] = make_multicolor(raw, model).to_dict()
+                out["next"] = "load these filaments in this order in the slicer: " + ", ".join(
+                    f"{f['filament']}={f['color']}" for f in out["multicolor"]["filaments"])
+            else:
+                raw.replace(model)
+            raw.unlink(missing_ok=True)
         else:
+            if a.get("multicolor"):
+                raise ValueError("multicolor needs format 3mf (STL and OBJ carry no filament assignments)")
             await self.sc.command("file.export", {**params, "format": fmt, "overwrite": True})
-        return {"exported": True, "design": str(design), "model": str(model), "check": report}
+        return out
 
     # -- tools -------------------------------------------------------------------------------
     async def status(self, a: dict) -> list:
@@ -168,9 +214,14 @@ class App:
             open_with_system(model)
             out.update(sent=True, slicer="system default app for ." + model.suffix.lstrip("."))
         else:
-            # SolidCraft knows how to start each slicer (and custom ones the user added in its preferences).
-            res = await self.sc.command("file.send_to_slicer", {"slicer": slicer, "bodies": out["check"]["bodies"]})
-            out.update(sent=True, slicer=slicer, slicer_reply=res)
+            entry = _find_slicer(await self._slicers(), slicer)
+            if entry and open_with_app(entry, model):
+                out.update(sent=True, slicer=entry["name"])
+            else:
+                # A custom slicer SolidCraft starts its own way; it exports the design itself.
+                res = await self.sc.command("file.send_to_slicer", {"slicer": slicer, "bodies": out["check"]["bodies"]})
+                out.update(sent=True, slicer=slicer, slicer_reply=res,
+                           note="sent through SolidCraft's own export: colours are not assigned to filaments")
         return [self._text(out)]
 
 

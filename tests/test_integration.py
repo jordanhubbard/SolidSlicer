@@ -46,5 +46,14 @@ async def test_design_check_export(tmp_path):
         only = _json(await s.call_tool("export_model", {"name": "only", "bodies": ["Body1"]}))
         assert only["exported"] and only["model"].endswith(".3mf")
 
+        # Colours become filaments: the box red, its top face white.
+        await s.call_tool("call_command", {"id": "appearance.assign", "params": {"bodies": ["Body1"], "color": "#d02020"}})
+        await s.call_tool("call_command", {"id": "appearance.assign", "params": {"body": "Body1", "faces": [[15, 10, 10]], "color": "#ffffff"}})
+        mc = _json(await s.call_tool("export_model", {"name": "two-colour", "bodies": ["Body1"]}))
+        assert [f["color"] for f in mc["multicolor"]["filaments"]] == ["#D02020", "#FFFFFF"]
+        import zipfile
+        xml = zipfile.ZipFile(mc["model"]).read("3D/3dmodel.model").decode()
+        assert 'paint_color="8"' in xml and "slic3rpe:mmu_segmentation" in xml
+
         slicers = _json(await s.call_tool("list_slicers", {}))
         assert isinstance(slicers["slicers"], list)

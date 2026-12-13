@@ -42,9 +42,16 @@ If the SolidCraft desktop app is open with **Preferences → Assistant → Agent
 | `check_printability` | Refuses overlapping or open (non-watertight) bodies, reports size, and checks the build volume if configured |
 | `export_model` | Checks, saves the design (`.sc`), and writes a 3MF, STL or OBJ into the working folder |
 | `send_to_slicer` | Same as `export_model`, then opens the model in your slicer, where you slice and print |
+| Multi-colour | Colour bodies or faces with SolidCraft's `appearance.assign`; a 3MF export then gives each colour its own filament (see below) |
 | `list_slicers`, `solidslicer_status` | Slicers SolidCraft found on this machine, and diagnostics |
 
 The checks matter because slicers differ in what they tolerate, and some crash on bad input: PrusaSlicer 2.9's CLI segfaults on overlapping objects. Catching problems in the model keeps them away from every slicer.
+
+## Multi-colour printing
+
+Give parts colours in SolidCraft (`appearance.assign` on bodies or individual faces). When a design has two or more colours, the 3MF that `export_model` and `send_to_slicer` write assigns every triangle its colour's filament. The colour covering the most area becomes filament 1, and the reply lists which filament is which colour. Multi-material slicers read that as painting: `paint_color` for Bambu Studio and OrcaSlicer, `slic3rpe:mmu_segmentation` for PrusaSlicer (both use the same encoding). Several coloured bodies are merged into one object, so they stay in place relative to each other. Pass `multicolor: false` to export colours without filament assignments.
+
+Verified by re-saving a four-colour model through Bambu Studio 2.9 (all painting kept) and slicing it with PrusaSlicer 2.9 on an MMU3 printer (each colour printed by its own filament).
 
 ## Configuration (optional)
 
