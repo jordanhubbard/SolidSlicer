@@ -51,6 +51,8 @@ The checks matter because slicers differ in what they tolerate, and some crash o
 
 Give parts colours in SolidCraft (`appearance.assign` on bodies or individual faces). When a design has two or more colours, the 3MF that `export_model` and `send_to_slicer` write assigns every triangle its colour's filament. The colour covering the most area becomes filament 1, and the reply lists which filament is which colour. Multi-material slicers read that as painting: `paint_color` for Bambu Studio and OrcaSlicer, `slic3rpe:mmu_segmentation` for PrusaSlicer (both use the same encoding). Several coloured bodies are merged into one object, so they stay in place relative to each other. Pass `multicolor: false` to export colours without filament assignments.
 
+The 3MF does not set the slicer's filament colours: slicers take those only from complete projects of their own (a partial Bambu project settings file crashes Bambu Studio 2.9). Instead the file keeps its colours as standard 3MF materials, and Bambu Studio offers a dialog on opening it to match each colour to a loaded filament. In other slicers, set the filament colours in the order the reply lists. OrcaSlicer does not read 3MF colours yet ([OrcaSlicer#14924](https://github.com/OrcaSlicer/OrcaSlicer/issues/14924)).
+
 Verified by re-saving a four-colour model through Bambu Studio 2.9 (all painting kept) and slicing it with PrusaSlicer 2.9 on an MMU3 printer (each colour printed by its own filament).
 
 ## Configuration (optional)
