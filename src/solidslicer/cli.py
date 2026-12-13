@@ -32,7 +32,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"PrusaSlicer   : {s.prusaslicer or 'NOT FOUND'}\nSolidCraft CLI: {s.solidcraft_cli or 'NOT FOUND'}")
         print(f"work folder   : {s.workdir}\nselected      : {sel}\nphysical      : {list(physical_printers(s.datadir))}")
         print(f"direct hosts  : {list(s.printers) or 'none (see README)'}\n")
-        print("Register with Claude Code:\n  claude mcp add solidslicer -- uvx --from git+https://github.com/jordanhubbard/SolidSlicer solidslicer mcp")
+        print("Register with Claude Code:\n  claude mcp add --scope user solidslicer -- uvx --from git+https://github.com/jordanhubbard/SolidSlicer solidslicer mcp")
         return 0 if s.prusaslicer and s.solidcraft_cli else 1
     if args.cmd == "slice":
         from .slicer import choose_presets, slice_model

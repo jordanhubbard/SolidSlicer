@@ -19,9 +19,11 @@ SolidSlicer is an [MCP](https://modelcontextprotocol.io) server that joins two o
 Prerequisites: SolidCraft (provides `solidcraft-cli`) and PrusaSlicer 2.9+ installed. Then:
 
 ```sh
-claude mcp add solidslicer -- uvx --from git+https://github.com/jordanhubbard/SolidSlicer solidslicer mcp
+claude mcp add --scope user solidslicer -- uvx --from git+https://github.com/jordanhubbard/SolidSlicer solidslicer mcp
 uvx --from git+https://github.com/jordanhubbard/SolidSlicer solidslicer doctor   # shows what was found
 ```
+
+`--scope user` makes it available in every directory; the default (`local`) would tie it to whichever project you ran the command in.
 
 Any MCP client works the same way (command `uvx`, args `["--from", "git+https://github.com/jordanhubbard/SolidSlicer", "solidslicer", "mcp"]`).
 
